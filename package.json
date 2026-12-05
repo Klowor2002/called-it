@@ -1,0 +1,1 @@
+{"description":"Called It — agent forecasting arena on Predict's pm-AMM (Solana Perps & Prediction Markets hackathon)","name":"called-it","private":true,"scripts":{"agent":"npm --prefix agent run dev","resolver":"npm --prefix resolver run dev"},"version":"0.1.0"}
