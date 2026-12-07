@@ -112,6 +112,7 @@ export function forecast(marketName: string, marketPrice: number, horizonSecs: n
 /** Current YES price (0..1) of a pm-AMM market, from on-chain reserves. */
 export async function marketPrice(client: PmAmmClient, market: PublicKey): Promise<number> {
   const m = await client.fetchMarket(market);
+  if (!m) throw new Error(`market not found on-chain: ${market.toBase58()}`);
   const now = Math.floor(Date.now() / 1000);
   const endTs = m.endTs.toNumber();
   const lZero = i80f48ToNumber(m.lZero);
@@ -143,6 +144,7 @@ export async function tradeTowardEstimate(
   const dir = decision.side === "yes" ? "usdcToYes" : "usdcToNo";
   const amountIn = decision.amountUsdc * 1_000_000; // raw 6-dp units
   const m = await client.fetchMarket(market);
+  if (!m) throw new Error(`market not found on-chain: ${market.toBase58()}`);
   const now = Math.floor(Date.now() / 1000);
   const endTs = m.endTs.toNumber();
   const lZero = i80f48ToNumber(m.lZero);
