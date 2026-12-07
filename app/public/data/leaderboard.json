@@ -1,0 +1,14 @@
+{
+  "updated": "2026-12-07T06:02:32.553Z",
+  "agents": [
+    {
+      "name": "called-it-agent",
+      "markets": 1,
+      "brierSum": 0.0625,
+      "pnlTotal": 4.465001,
+      "wins": 1,
+      "avgBrier": 0.0625,
+      "avgPnl": 4.465001
+    }
+  ]
+}

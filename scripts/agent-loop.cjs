@@ -36,6 +36,9 @@ const TRADE_USDC = Number(process.env.TRADE_USDC || 5);
 const EDGE_MIN = Number(process.env.EDGE_MIN || 0.05); // min |pYes - price| to trade
 const APINEX_HELPER = path.join(process.env.HOME || "/home/hatch", "workspace/apinex/helper.py");
 
+// Set once a market is created, so a mid-loop crash prints a RESUME marker.
+let currentMarket = null;
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nowIso = () => new Date().toISOString();
 
@@ -52,6 +55,17 @@ async function confirmHttp(conn, sig, timeoutMs = 180_000) {
     if (Date.now() > deadline) throw new Error(`confirmHttp timed out for ${sig}`);
     await sleep(5000);
   }
+}
+
+// Reads are idempotent: retry them through egress flaps instead of dying
+// mid-loop (a socket close on fetchMarket killed the 13:25 run after the
+// market was already created + the feed published).
+async function fetchMarketRetry(client, market, attempts = 5) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try { return await client.fetchMarket(market); } catch (e) { lastErr = e; console.log(`  fetchMarket retry ${i + 1}/${attempts}: ${(e.message || e).toString().slice(0, 120)}`); await sleep(10000); }
+  }
+  throw lastErr;
 }
 
 async function sendTx(conn, fn) {
@@ -153,13 +167,27 @@ function updateLeaderboard(score) {
 }
 
 // ---------- forecaster ----------
+let lastPriceSource = "unknown";
 async function solPriceUsd() {
-  const res = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd", { signal: AbortSignal.timeout(15000) });
-  if (!res.ok) throw new Error(`coingecko ${res.status}`);
-  const j = await res.json();
-  const p = j && j.solana && j.solana.usd;
-  if (typeof p !== "number" || p <= 0) throw new Error("coingecko returned no SOL price");
-  return p;
+  // Primary: CoinGecko. Fallback: Coinbase spot — both public and checkable.
+  // The VM egress proxy intermittently black-holes CoinGecko entirely while
+  // other hosts answer, so a single-source fetch stalls the whole loop.
+  const sources = [
+    { name: "coingecko", url: "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd", parse: (j) => j && j.solana && j.solana.usd },
+    { name: "coinbase", url: "https://api.coinbase.com/v2/prices/SOL-USD/spot", parse: (j) => j && j.data && Number(j.data.amount) },
+  ];
+  let lastErr;
+  for (const s of sources) {
+    try {
+      const res = await fetch(s.url, { signal: AbortSignal.timeout(15000) });
+      if (!res.ok) throw new Error(`${s.name} ${res.status}`);
+      const p = s.parse(await res.json());
+      if (typeof p !== "number" || p <= 0) throw new Error(`${s.name} returned no SOL price`);
+      lastPriceSource = s.name;
+      return p;
+    } catch (e) { lastErr = e; console.log(`  price source ${s.name} failed: ${e.message}`); }
+  }
+  throw lastErr;
 }
 
 /**
@@ -220,7 +248,14 @@ async function main() {
   const client = PmAmmClient.fromProvider(provider, PROGRAM_ID, USDC_MINT);
 
   // 1. PRICE + QUESTION — a real, publicly checkable market.
-  const priceNow = await solPriceUsd();
+  // Creation-time fetch retries like the resolve step (egress flaps kill
+  // single 15 s attempts); abort before any spend if all 5 fail.
+  let priceNow;
+  for (let i = 0; i < 5; i++) {
+    try { priceNow = await solPriceUsd(); break; } catch (e) { console.log(`  price retry ${i + 1}/5: ${e.message}`); await sleep(10000); }
+  }
+  if (priceNow === undefined) throw new Error("could not fetch SOL price at creation — aborting before any spend");
+  const priceSourceStart = lastPriceSource;
   const strike = Math.round(priceNow);
   const endAt = new Date(Date.now() + DURATION_SECS * 1000);
   const question = `Will SOL trade above $${strike} at ${endAt.toISOString().slice(11, 16)} UTC? (SOL $${priceNow.toFixed(2)} at creation)`;
@@ -235,17 +270,23 @@ async function main() {
     const all = await client.fetchAllMarkets(443);
     const mine = all.filter((m) => m.account.authority.equals(kp.publicKey));
     if (!mine.length) throw new Error(`createMarket tx ${created} confirmed but no market found`);
-    mine.sort((a, b) => b.account.marketId.cmp(a.account.marketId));
-    marketId = mine[0].account.marketId.toNumber();
-    marketPda = mine[0].publicKey.toBase58();
+    // marketId is NOT creation-ordered (opaque u64), so never pick "largest".
+    // The question string embeds strike + expiry minute, making it unique
+    // per run — match on the on-chain name bytes instead.
+    const decodeName = (raw) => Buffer.from(Array.isArray(raw) ? raw : Array.from(raw || [])).toString("utf8").replace(/\0+$/g, "");
+    const match = mine.find((m) => decodeName(m.account.name) === question);
+    if (!match) throw new Error(`createMarket tx ${created} confirmed but no market named "${question}" found (have ${mine.length} own markets)`);
+    marketId = match.account.marketId.toNumber();
+    marketPda = match.publicKey.toBase58();
   } else {
     ({ marketId, marketPda } = created);
   }
   const market = new PublicKey(marketPda);
+  currentMarket = { pda: marketPda, id: marketId };
   console.log(`created ${marketPda} (id ${marketId}) — ${APP}/market/${marketId}`);
 
   // 3. FORECAST — then publish to the public feed BEFORE any trade.
-  let m = await client.fetchMarket(market);
+  let m = await fetchMarketRetry(client, market);
   const price = marketState(m).price;
   const f = forecast(question, price, DURATION_SECS);
   console.log(`forecast pYes=${f.pYes} (market ${(price * 100).toFixed(1)}%) [${f.source}]`);
@@ -253,7 +294,7 @@ async function main() {
   const feedEntry = {
     ts: nowIso(), agent: "called-it-agent", marketId, marketPda,
     question, pYes: f.pYes, marketPrice: price, reasoning: f.reasoning, source: f.source,
-    trade: null, txs: {},
+    priceSource: priceSourceStart, trade: null, txs: {},
   };
   appendJsonl("feed.jsonl", feedEntry);
   console.log("feed entry published (pre-trade)");
@@ -266,7 +307,7 @@ async function main() {
   } else {
     const dir = decision.side === "yes" ? "usdcToYes" : "usdcToNo";
     const amountIn = TRADE_USDC * 1_000_000;
-    m = await client.fetchMarket(market);
+    m = await fetchMarketRetry(client, market);
     const st = marketState(m);
     const { output } = estimateSwapOutput(st.x, st.y, st.lEff, amountIn * 0.98, decision.side);
     const mint = decision.side === "yes" ? client.yesMint(market) : client.noMint(market);
@@ -285,7 +326,7 @@ async function main() {
   }
 
   // 5. WAIT for endTs, then resolve from the public SOL price.
-  m = await client.fetchMarket(market);
+  m = await fetchMarketRetry(client, market);
   const endTs = m.endTs.toNumber();
   const waitMs = Math.max((endTs - Math.floor(Date.now() / 1000) + 5) * 1000, 0);
   console.log(`waiting ${(waitMs / 1000).toFixed(0)}s for market end…`);
@@ -314,6 +355,7 @@ async function main() {
     pYes: f.pYes, outcomeYes, brier: +brier.toFixed(4),
     trade: position, claimProceedsUsdc: +claimProceeds.toFixed(6), realizedPnlUsdc: +pnl.toFixed(6),
     solPriceStart: priceNow, solPriceEnd: priceEnd, strike,
+    priceSourceStart, priceSourceEnd: lastPriceSource,
   };
   appendJsonl("scores.jsonl", score);
   const lb = updateLeaderboard(score);
@@ -357,6 +399,7 @@ if (process.argv.includes("--selftest")) {
 } else {
   main().catch((e) => {
     console.error(e);
+    if (currentMarket) console.error(`RESUME: loop died after creating market ${currentMarket.pda} (id ${currentMarket.id}) — resolve + claim it before re-running, or it stays stranded with its 50 mUSDC seed`);
     process.exit(1);
   });
 }
