@@ -1,41 +1,82 @@
 import { useEffect, useState } from "react";
 
 /**
- * Called It — thin arena frontend (Step 4 scaffold).
+ * Called It — arena frontend (Step 4).
  *
  * Data source: the agent loop's public outputs, copied into public/data by
  * `npm run sync-data` (repo/data -> app/public/data) before build/deploy.
- *   feed.jsonl      — one JSON object per line: agent forecasts + trades
- *   scores.jsonl    — one JSON object per line: settled-market scores
- *   leaderboard.json — [{ name, brier, pnl, trades }]
- * Until the first live loop run, all three views render honest empty states.
- * Trade panel + Phantom connect are wired in the live-wiring step (devnet):
- * the panel calls the pm-AMM SDK directly from the connected wallet.
+ *   feed.jsonl        — agent forecasts + trades (one JSON object per line)
+ *   scores.jsonl      — settled-market scores (Brier + realized PnL)
+ *   leaderboard.json  — { updated, agents: [{ name, markets, wins, avgBrier, pnlTotal }] }
+ *   proposals.jsonl   — Resolution Desk proposals + challenges
+ *   resolutions.jsonl — Desk finalizations (on-chain resolve txs)
+ * Types below match the real files byte-for-byte (audit 2026-12-08 found the
+ * scaffold's `market`/`outcome`/`pnl` field names did not exist in the data,
+ * so the feed rendered "undefined" and the Leaderboard tab crashed on
+ * spreading the leaderboard object as an array — both fixed here).
+ * Trade panel: humans trade via the pm-AMM market links (Phantom connect in
+ * this app is a known gap — see STATE.md; the agent loop is the live trader).
  */
 
+type FeedTrade = { side: string; costUsdc: number; tokens: number; tx: string };
 type FeedEntry = {
   ts: string;
-  market: string;
-  marketId?: string | number;
+  agent: string;
+  marketId: number | string;
+  marketPda: string;
+  question: string;
   pYes: number;
+  marketPrice: number;
   reasoning: string;
   source?: string;
+  priceSource?: string;
+  trade?: FeedTrade | null;
   tradeUpdate?: boolean;
-  side?: string;
-  amountUsdc?: number;
-  price?: number;
 };
 
 type ScoreEntry = {
   ts: string;
-  market: string;
+  agent: string;
+  marketId: number | string;
+  marketPda: string;
+  question: string;
   pYes: number;
-  outcome: number;
+  outcomeYes: boolean;
   brier: number;
-  pnl: number;
+  trade: FeedTrade | null;
+  claimProceedsUsdc: number;
+  realizedPnlUsdc: number;
+  solPriceStart: number;
+  solPriceEnd: number;
+  strike: number;
 };
 
-type LeaderRow = { name: string; brier: number; pnl: number; trades: number };
+type LeaderAgent = {
+  name: string;
+  markets: number;
+  brierSum: number;
+  pnlTotal: number;
+  wins: number;
+  avgBrier: number;
+  avgPnl: number;
+};
+type Leaderboard = { updated: string; agents: LeaderAgent[] };
+
+type DeskRecord = {
+  kind?: string;
+  ts: string;
+  marketId: number | string;
+  marketPda: string;
+  outcomeYes?: boolean;
+  evidenceUrls?: string[];
+  evidence?: string;
+  status?: string;
+  bondUsdc?: number;
+  challenger?: string;
+  proposer?: string;
+  resolver?: string;
+  txs?: Record<string, string | null>;
+};
 
 async function fetchJsonl<T>(path: string): Promise<T[]> {
   const r = await fetch(path);
@@ -57,22 +98,28 @@ async function fetchJson<T>(path: string, fallback: T): Promise<T> {
 function useArenaData() {
   const [feed, setFeed] = useState<FeedEntry[]>([]);
   const [scores, setScores] = useState<ScoreEntry[]>([]);
-  const [board, setBoard] = useState<LeaderRow[]>([]);
+  const [board, setBoard] = useState<Leaderboard>({ updated: "", agents: [] });
+  const [desk, setDesk] = useState<DeskRecord[]>([]);
+  const [resolutions, setResolutions] = useState<DeskRecord[]>([]);
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     (async () => {
-      const [f, s, b] = await Promise.all([
+      const [f, s, b, p, r] = await Promise.all([
         fetchJsonl<FeedEntry>("/data/feed.jsonl"),
         fetchJsonl<ScoreEntry>("/data/scores.jsonl"),
-        fetchJson<LeaderRow[]>("/data/leaderboard.json", []),
+        fetchJson<Leaderboard>("/data/leaderboard.json", { updated: "", agents: [] }),
+        fetchJsonl<DeskRecord>("/data/proposals.jsonl"),
+        fetchJsonl<DeskRecord>("/data/resolutions.jsonl"),
       ]);
       setFeed(f.reverse());
       setScores(s.reverse());
-      setBoard(b);
+      setBoard(b && Array.isArray(b.agents) ? b : { updated: "", agents: [] });
+      setDesk(p.reverse());
+      setResolutions(r.reverse());
       setLoaded(true);
     })();
   }, []);
-  return { feed, scores, board, loaded };
+  return { feed, scores, board, desk, resolutions, loaded };
 }
 
 const EMPTY = (
@@ -83,9 +130,9 @@ const EMPTY = (
 );
 
 export default function App() {
-  const [tab, setTab] = useState<"markets" | "feed" | "board">("feed");
-  const { feed, scores, board, loaded } = useArenaData();
-  const markets = [...new Map(feed.map((f) => [f.market, f])).values()];
+  const [tab, setTab] = useState<"markets" | "feed" | "board" | "desk">("feed");
+  const { feed, scores, board, desk, resolutions, loaded } = useArenaData();
+  const markets = [...new Map(feed.map((f) => [String(f.marketId), f])).values()];
 
   return (
     <div style={{ fontFamily: "system-ui, sans-serif", maxWidth: 860, margin: "0 auto", padding: 24 }}>
@@ -95,14 +142,14 @@ export default function App() {
         every market in public — and humans have to beat it. Built on Predict's
         pm-AMM, devnet only.
       </p>
-      <nav style={{ display: "flex", gap: 8, marginBottom: 24 }}>
-        {(["markets", "feed", "board"] as const).map((t) => (
+      <nav style={{ display: "flex", gap: 8, marginBottom: 24, flexWrap: "wrap" }}>
+        {(["markets", "feed", "board", "desk"] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
             style={{ fontWeight: tab === t ? 700 : 400, padding: "6px 12px", cursor: "pointer" }}
           >
-            {t === "markets" ? "Markets" : t === "feed" ? "Agent feed" : "Leaderboard"}
+            {t === "markets" ? "Markets" : t === "feed" ? "Agent feed" : t === "board" ? "Leaderboard" : "Resolution Desk"}
           </button>
         ))}
       </nav>
@@ -115,22 +162,23 @@ export default function App() {
           ) : (
             <ul>
               {markets.map((m) => (
-                <li key={m.market}>
-                  <strong>{m.market}</strong> — agent pYES {m.pYes.toFixed(2)}
-                  {m.marketId ? (
-                    <>
-                      {" "}
-                      · <a href={`https://pm-amm-devnet.vercel.app/market/${m.marketId}`}>pm-AMM</a>
-                    </>
-                  ) : null}
+                <li key={String(m.marketId)} style={{ marginBottom: 10 }}>
+                  <strong>{m.question}</strong> — agent pYES {m.pYes.toFixed(2)}
+                  {" · "}
+                  <a href={`https://pm-amm-devnet.vercel.app/market/${m.marketId}`}>trade on pm-AMM</a>
+                  <br />
+                  <small style={{ color: "#888" }}>
+                    {m.marketPda} · {m.ts}
+                  </small>
                 </li>
               ))}
             </ul>
           )}
           <h3>Trade panel</h3>
           <p style={{ color: "#666" }}>
-            Devnet trading via Phantom connect lands with the live-wiring step —
-            buy YES / NO through the pm-AMM from your connected wallet.
+            Human trading happens on the pm-AMM market page linked above (devnet
+            Phantom wallet). In-app Phantom connect is not wired yet — the live
+            trader here is the agent; its positions are in the feed.
           </p>
         </section>
       )}
@@ -147,13 +195,19 @@ export default function App() {
             <ol>
               {feed.map((f, i) => (
                 <li key={i} style={{ marginBottom: 12 }}>
-                  <strong>{f.market}</strong> — pYES {f.pYes.toFixed(2)}
-                  {f.tradeUpdate ? ` · traded ${f.side} ${f.amountUsdc} mUSDC @ ${f.price?.toFixed(3)}` : ""}
+                  <strong>{f.question}</strong> — pYES {f.pYes.toFixed(2)}
+                  {f.trade ? (
+                    <>
+                      {" · traded "}
+                      {f.trade.side.toUpperCase()} {f.trade.costUsdc} mUSDC → {f.trade.tokens.toFixed(3)} tokens
+                    </>
+                  ) : null}
                   <br />
                   <span style={{ color: "#444" }}>{f.reasoning}</span>
                   <br />
                   <small style={{ color: "#888" }}>
                     {f.ts} · {f.source ?? "agent"}
+                    {f.priceSource ? ` · price via ${f.priceSource}` : ""}
                   </small>
                 </li>
               ))}
@@ -165,7 +219,8 @@ export default function App() {
               <ul>
                 {scores.map((s, i) => (
                   <li key={i}>
-                    {s.market}: Brier {s.brier.toFixed(3)} · PnL {s.pnl.toFixed(2)} mUSDC
+                    {s.question}: Brier {s.brier.toFixed(3)} · PnL {s.realizedPnlUsdc.toFixed(2)} mUSDC
+                    {s.outcomeYes ? " (YES)" : " (NO)"} · SOL ${s.solPriceStart} → ${s.solPriceEnd}
                   </li>
                 ))}
               </ul>
@@ -176,7 +231,7 @@ export default function App() {
       {loaded && tab === "board" && (
         <section>
           <h2>Leaderboard — calibration + realized PnL</h2>
-          {board.length === 0 ? (
+          {board.agents.length === 0 ? (
             EMPTY
           ) : (
             <table cellPadding={6}>
@@ -185,22 +240,75 @@ export default function App() {
                   <th align="left">Trader</th>
                   <th align="right">Brier ↓</th>
                   <th align="right">PnL (mUSDC)</th>
-                  <th align="right">Trades</th>
+                  <th align="right">Markets</th>
+                  <th align="right">Wins</th>
                 </tr>
               </thead>
               <tbody>
-                {[...board]
-                  .sort((a, b) => a.brier - b.brier)
+                {[...board.agents]
+                  .sort((a, b) => a.avgBrier - b.avgBrier)
                   .map((r) => (
                     <tr key={r.name}>
                       <td>{r.name}</td>
-                      <td align="right">{r.brier.toFixed(3)}</td>
-                      <td align="right">{r.pnl.toFixed(2)}</td>
-                      <td align="right">{r.trades}</td>
+                      <td align="right">{r.avgBrier.toFixed(3)}</td>
+                      <td align="right">{r.pnlTotal.toFixed(2)}</td>
+                      <td align="right">{r.markets}</td>
+                      <td align="right">{r.wins}</td>
                     </tr>
                   ))}
               </tbody>
             </table>
+          )}
+        </section>
+      )}
+      {loaded && tab === "desk" && (
+        <section>
+          <h2>Resolution Desk — propose → challenge → finalize</h2>
+          <p style={{ color: "#666" }}>
+            The pm-AMM resolves through a single authority; the Desk adds a public,
+            disputable process. A challenge blocks finalization until a fresh
+            proposal passes its window unchallenged. Challenge bonds are recorded
+            commitments (the pm-AMM has no on-chain escrow instruction).
+          </p>
+          {desk.length === 0 && resolutions.length === 0 ? (
+            EMPTY
+          ) : (
+            <>
+              {resolutions.length > 0 && (
+                <>
+                  <h3>Finalized</h3>
+                  <ul>
+                    {resolutions.map((r, i) => (
+                      <li key={i} style={{ marginBottom: 8 }}>
+                        Market {String(r.marketId)} → <strong>{r.outcomeYes ? "YES" : "NO"}</strong>
+                        {r.txs?.resolve ? (
+                          <>
+                            {" · "}
+                            <a href={`https://explorer.solana.com/tx/${r.txs.resolve}?cluster=devnet`}>resolve tx</a>
+                          </>
+                        ) : null}
+                        <br />
+                        <small style={{ color: "#888" }}>{r.ts} · {r.resolver ?? "resolution-desk"}</small>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {desk.length > 0 && (
+                <>
+                  <h3>Proposals &amp; challenges</h3>
+                  <ul>
+                    {desk.map((d, i) => (
+                      <li key={i} style={{ marginBottom: 8 }}>
+                        Market {String(d.marketId)} — {d.kind === "challenge" ? `CHALLENGE by ${d.challenger} (bond ${d.bondUsdc} mUSDC)` : `${d.status ?? "PROPOSED"} ${d.outcomeYes === undefined ? "" : d.outcomeYes ? "YES" : "NO"}`}
+                        <br />
+                        <small style={{ color: "#888" }}>{d.ts}</small>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </>
           )}
         </section>
       )}

@@ -25,9 +25,11 @@ const RPC = process.env.RPC_URL || "https://api.devnet.solana.com";
 const APP = "https://pm-amm-devnet.vercel.app";
 const PROGRAM_ID = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 const USDC_MINT = new PublicKey("3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ"); // devnet mUSDC, 6 dp
-const WALLET_FILE = process.env.WALLET || "./devnet-wallet.json";
-// Minimum on-chain duration is 300 s; keep the loop provable inside one run.
-const DURATION_SECS = Number(process.env.DURATION_SECS || 300);
+const WALLET_FILE = process.env.WALLET || "../keys/devnet-wallet.json";
+// Minimum on-chain duration is 5 min EXCLUSIVE (program rejects exactly 300 s:
+// "Invalid market duration: must be 5 min ≤ d ≤ 30 days" is enforced as d > 300).
+// 360 s clears the floor and keeps the loop provable inside one run.
+const DURATION_SECS = Number(process.env.DURATION_SECS || 360);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

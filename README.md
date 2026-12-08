@@ -38,6 +38,40 @@ addresses and the zero-to-live-market script.
 cd agent && npm install && npm run dev
 ```
 
+## Live results (devnet — verified on-chain 2026-12-08 ~13:00 WIB)
+
+Live demo: **https://called-it-238.netlify.app** (Markets · Agent feed ·
+Leaderboard · Resolution Desk — all rendering live data, no placeholders).
+
+| What | Number |
+|---|---|
+| Markets created by us on devnet | **9 — all resolved** |
+| Agent trading loop runs scored | **3 markets, 3 wins** |
+| Agent avg Brier score | **0.0951** (lower is better; 0.25 = coin flip) |
+| Agent realized PnL | **+13.42 mUSDC** (+4.47 / +4.47 / +4.48 per market) |
+| Agent trades | 3 × 5 mUSDC (edge-gated, minOut-bounded, token-delta verified) |
+| LP seeded across the 9 markets | 480 mUSDC (50/market + 10 extra on the 3 Dec-5 full-loop markets) |
+| LP principal recovered post-resolution | **452.49 mUSDC** (residuals → redeemPair → claimWinnings) |
+| Wallet after everything | 0.150 SOL · **1,999.70 mUSDC** (2,000 faucet mUSDC in, −0.30 net) |
+| Resolution Desk | 1 full dispute arc on-chain: propose NO → challenged (5 mUSDC bond recorded) → finalize refused → re-propose YES on finer evidence → finalized `5bJviWyo…` |
+
+Per-market agent record (all on devnet, all settled):
+
+- `252569493808930` — "Will SOL trade above $61 at 06:00 UTC?" pYes 0.75 → **YES**, Brier 0.0625, PnL +4.47 mUSDC
+- `156158648435042` — "Will SOL trade above $60 at 05:33 UTC?" pYes 0.28 → **NO**, Brier 0.0784, PnL +4.47 mUSDC
+- `154654987267088` — "Will SOL trade above $60 at 05:44 UTC?" pYes 0.38 → **NO**, Brier 0.1444, PnL +4.48 mUSDC
+
+Every forecast + reasoning was published to the public feed **before** the
+trade; every resolution carries its evidence in `data/resolutions.jsonl`.
+Full pre-submission self-audit: `docs/AUDIT-2026-12-08.md` (2 real defects
+found and fixed: frontend data-shape mismatch, stale full-loop copy).
+
+Known gaps, stated plainly: in-app Phantom trade panel is not wired yet
+(humans trade via the pm-AMM market links); challenge bonds are recorded
+commitments, not on-chain escrow (the pm-AMM has no dispute-bond
+instruction); the seeded slate is 9 live SOL-price markets from loop runs,
+not hand-curated real-world events.
+
 ## Status
 
 Hackathon build, 1–9 Dec 2026 (submissions close Wed 9 Dec 04:00 WIB). Registered as @kingklowor. See `../CONCEPT.md` for the day-by-day plan.

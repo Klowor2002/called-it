@@ -10,7 +10,7 @@ const path = require("node:path");
 const src = path.join(__dirname, "..", "..", "data");
 const dst = path.join(__dirname, "..", "public", "data");
 fs.mkdirSync(dst, { recursive: true });
-for (const f of ["feed.jsonl", "scores.jsonl", "leaderboard.json"]) {
+for (const f of ["feed.jsonl", "scores.jsonl", "leaderboard.json", "proposals.jsonl", "resolutions.jsonl"]) {
   const from = path.join(src, f);
   if (fs.existsSync(from)) {
     fs.copyFileSync(from, path.join(dst, f));

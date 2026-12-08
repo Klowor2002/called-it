@@ -5,3 +5,6 @@ dist/
 .anchor/
 target/
 devnet-wallet.json
+
+# Local Netlify folder
+.netlify
