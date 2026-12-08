@@ -43,6 +43,12 @@ cd agent && npm install && npm run dev
 Live demo: **https://called-it-238.netlify.app** (Markets · Agent feed ·
 Leaderboard · Resolution Desk — all rendering live data, no placeholders).
 
+Videos (recorded 2026-12-08, narrated, all footage is the live demo + real
+on-chain numbers — nothing staged):
+
+- **Pitch (2:18):** https://called-it-238.netlify.app/videos/called-it-pitch.mp4
+- **Technical walkthrough (4:40):** https://called-it-238.netlify.app/videos/called-it-walkthrough.mp4
+
 | What | Number |
 |---|---|
 | Markets created by us on devnet | **9 — all resolved** |
