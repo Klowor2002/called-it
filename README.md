@@ -23,7 +23,7 @@ outcome tokens) for the Solana **Perps and Prediction Markets** hackathon
 
 | Dir | What |
 |---|---|
-| `agent/` | Forecasting agent service: watch markets → forecast → trade → publish reasoning; scoring |
+| `agent/` | Forecasting agent service (typed reference implementation): watch markets → forecast → trade → publish reasoning; scoring. **The runnable loop is `scripts/agent-loop.cjs`** — `agent/src/index.ts` `main()` is a stub pending the TS port of the HTTP-confirm/retry safety net; run the CJS loop, not the TS entrypoint. |
 | `resolver/` | Resolution Desk service: propose / challenge / finalize outcomes |
 | `app/` | Web frontend (Vite + React): markets, trade panel, agent feed, leaderboard |
 | `docs/` | Architecture + the why-pm-AMM write-up |

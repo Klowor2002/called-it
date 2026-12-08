@@ -19,7 +19,7 @@ const RPC = process.env.RPC_URL || "https://api.devnet.solana.com";
 const PROGRAM_ID = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 const USDC_MINT = new PublicKey("3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ");
 const WALLET_FILE = process.env.WALLET || "../keys/devnet-wallet.json";
-const DATA_DIR = path.join(__dirname, "..", "repo", "data");
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "..", "data");
 
 const STRANDED = [
   { id: "117273521639281", pda: "7Ji2DEBXGX9XDz3wSj4Vr3enfHnvHLRgFTfMDjqkJyUe", outcomeYes: true,
@@ -37,7 +37,7 @@ async function confirmHttp(conn, sig, timeoutMs = 180_000) {
   for (;;) {
     const st = await conn.getSignatureStatus(sig);
     const v = st && st.value;
-    if (v && v.confirmationStatus) {
+    if (v && (v.confirmationStatus === "confirmed" || v.confirmationStatus === "finalized")) {
       if (v.err) throw new Error(`tx ${sig} failed on-chain: ${JSON.stringify(v.err)}`);
       return v.confirmationStatus;
     }

@@ -43,7 +43,7 @@ const PROGRAM_ID = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y")
 const USDC_MINT = new PublicKey("3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ");
 const WALLET_FILE =
   process.env.WALLET || join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "keys", "devnet-wallet.json");
-const DATA_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "data");
+const DATA_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "data");
 const PROPOSALS = join(DATA_DIR, "proposals.jsonl");
 const RESOLUTIONS = join(DATA_DIR, "resolutions.jsonl");
 export const CHALLENGE_WINDOW_SECS = Number(process.env.CHALLENGE_WINDOW_SECS || 600);
@@ -124,9 +124,11 @@ function loadClient(): { conn: Connection; kp: Keypair; client: PmAmmClient } {
 }
 
 export function openProposal(marketPda: string): Proposal | null {
-  const open = readJsonl<Proposal>(PROPOSALS).filter(
-    (p) => p.marketPda === marketPda && p.status !== "FINALIZED",
-  );
+  const props = readJsonl<Proposal>(PROPOSALS).filter((p) => p.marketPda === marketPda);
+  if (!props.length) return null;
+  // L3: the latest row is the desk state — FINALIZED closes the market.
+  if (props[props.length - 1].status === "FINALIZED") return null;
+  const open = props.filter((p) => p.status !== "FINALIZED");
   return open.length ? open[open.length - 1] : null;
 }
 
@@ -173,6 +175,14 @@ export async function challengeOutcome(c: Challenge): Promise<Proposal> {
   if (now > prop.proposedAt + prop.challengeWindowSecs) {
     throw new Error("challenge window already elapsed — finalize instead");
   }
+  // L5 (same as the CJS Desk): a bond must be a real positive number, and
+  // the challenger must differ from the proposer.
+  if (!Number.isFinite(c.bondUsdc) || c.bondUsdc <= 0) {
+    throw new Error("bondUsdc must be a positive number (mUSDC)");
+  }
+  if (kp.publicKey.toBase58() === prop.proposer) {
+    throw new Error("challenger must differ from proposer");
+  }
   appendJsonl(PROPOSALS, {
     kind: "challenge",
     ts: nowIso(),
@@ -207,6 +217,10 @@ export async function finalizeOutcome(marketPda: string): Promise<string> {
   if (m && m.resolved) throw new Error("market already resolved on-chain");
   const sig = await sendTx(conn, () => client.send.resolveMarket(market, prop.outcomeYes ? "yes" : "no"));
   const sigStr = typeof sig === "string" ? sig : String(sig);
+  // L4: record whether this proposal was ever challenged.
+  const wasChallenged = readJsonl<Proposal>(PROPOSALS).some(
+    (p) => p.marketPda === marketPda && p.status === "CHALLENGED",
+  );
   appendJsonl(RESOLUTIONS, {
     ts: nowIso(),
     marketId: prop.marketId,
@@ -216,7 +230,7 @@ export async function finalizeOutcome(marketPda: string): Promise<string> {
     resolver: "called-it-resolution-desk",
     proposalAt: prop.proposedAt,
     challengeWindowSecs: prop.challengeWindowSecs,
-    challenged: false,
+    challenged: wasChallenged,
     txs: { resolve: sigStr },
   });
   appendJsonl(PROPOSALS, { ...prop, kind: "proposal-status", ts: nowIso(), status: "FINALIZED" });

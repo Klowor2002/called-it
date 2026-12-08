@@ -82,11 +82,18 @@ async function fetchJsonl<T>(path: string): Promise<T[]> {
   const r = await fetch(path);
   if (!r.ok) return [];
   const text = await r.text();
-  return text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => JSON.parse(l) as T);
+  const out: T[] = [];
+  for (const l of text.split("\n")) {
+    const line = l.trim();
+    if (!line) continue;
+    try {
+      out.push(JSON.parse(line) as T);
+    } catch {
+      // L2: one corrupt line must not blank the whole arena — skip it.
+      console.warn(`skipping corrupt line in ${path}: ${line.slice(0, 80)}`);
+    }
+  }
+  return out;
 }
 
 async function fetchJson<T>(path: string, fallback: T): Promise<T> {
@@ -104,12 +111,13 @@ function useArenaData() {
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     (async () => {
+      // L2: one failed fetch must not leave the whole arena on "Loading…".
       const [f, s, b, p, r] = await Promise.all([
-        fetchJsonl<FeedEntry>("/data/feed.jsonl"),
-        fetchJsonl<ScoreEntry>("/data/scores.jsonl"),
-        fetchJson<Leaderboard>("/data/leaderboard.json", { updated: "", agents: [] }),
-        fetchJsonl<DeskRecord>("/data/proposals.jsonl"),
-        fetchJsonl<DeskRecord>("/data/resolutions.jsonl"),
+        fetchJsonl<FeedEntry>("/data/feed.jsonl").catch(() => [] as FeedEntry[]),
+        fetchJsonl<ScoreEntry>("/data/scores.jsonl").catch(() => [] as ScoreEntry[]),
+        fetchJson<Leaderboard>("/data/leaderboard.json", { updated: "", agents: [] }).catch(() => ({ updated: "", agents: [] })),
+        fetchJsonl<DeskRecord>("/data/proposals.jsonl").catch(() => [] as DeskRecord[]),
+        fetchJsonl<DeskRecord>("/data/resolutions.jsonl").catch(() => [] as DeskRecord[]),
       ]);
       setFeed(f.reverse());
       setScores(s.reverse());

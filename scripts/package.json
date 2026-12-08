@@ -2,9 +2,9 @@
   "name": "pm-amm-quickstart-devnet",
   "private": true,
   "description": "Zero to a live pm-AMM market on Solana devnet in one command.",
-  "main": "index.cjs",
+  "main": "full-loop.cjs",
   "scripts": {
-    "start": "node index.cjs"
+    "start": "node full-loop.cjs"
   },
   "dependencies": {
     "@anchor-lang/core": "^1.0.0",

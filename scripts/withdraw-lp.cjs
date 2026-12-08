@@ -16,7 +16,7 @@ const RPC = process.env.RPC_URL || "https://api.devnet.solana.com";
 const PROGRAM_ID = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 const USDC_MINT = new PublicKey("3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ");
 const WALLET_FILE = process.env.WALLET || "../keys/devnet-wallet.json";
-const DATA_DIR = path.join(__dirname, "..", "repo", "data");
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "..", "data");
 
 const MARKETS = [
   "8YCCPmMUQRJsdFCoFH49pLv1PafRp7HuZWkGfW7it5E2", // 73292203070511
@@ -34,7 +34,7 @@ async function confirmHttp(conn, sig, timeoutMs = 180_000) {
   for (;;) {
     const st = await conn.getSignatureStatus(sig);
     const v = st && st.value;
-    if (v && v.confirmationStatus) {
+    if (v && (v.confirmationStatus === "confirmed" || v.confirmationStatus === "finalized")) {
       if (v.err) throw new Error(`tx ${sig} failed on-chain: ${JSON.stringify(v.err)}`);
       return v.confirmationStatus;
     }
@@ -59,6 +59,13 @@ async function bal(conn, mint, owner) {
 }
 
 async function main() {
+  // L7: this script is SUPERSEDED (audit F3) — withdrawLiquidity is rejected
+  // after resolution, so an unconditional run over resolved markets is pure
+  // noise. It only runs behind an explicit flag, and skips resolved markets.
+  if (process.env.WITHDRAW_LP_CONFIRM !== "1") {
+    console.error("withdraw-lp.cjs is SUPERSEDED: withdrawLiquidity is rejected post-resolution (audit F3). Set WITHDRAW_LP_CONFIRM=1 to run anyway (pre-resolution markets only).");
+    process.exit(1);
+  }
   const conn = new Connection(RPC, "confirmed");
   const kp = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(WALLET_FILE, "utf8"))));
   const provider = new AnchorProvider(conn, new Wallet(kp), { commitment: "confirmed" });
@@ -77,6 +84,8 @@ async function main() {
       console.log(`\n--- ${pdaStr.slice(0, 8)}… shares=${shares} deposited=${deposited} mUSDC`);
       rec.shares = shares; rec.collateralDepositedUsdc = deposited;
       if (!shares) { rec.note = "no LP shares"; console.log("  no LP shares — skip"); recs.push(rec); continue; }
+      const mkt = await client.fetchMarket(market);
+      if (mkt && mkt.resolved) { rec.note = "resolved — withdrawLiquidity is rejected post-resolution; use redeem-lp-tokens.cjs"; console.log("  resolved — skip (use redeem-lp-tokens.cjs)"); recs.push(rec); continue; }
       const w = await sendTx(conn, () => client.send.withdrawLiquidity(market, lp.shares));
       rec.txs.withdrawLiquidity = typeof w === "string" ? w : w.signature || String(w);
       console.log(`  withdraw: ${rec.txs.withdrawLiquidity}`);

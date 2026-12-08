@@ -45,7 +45,7 @@ async function confirmHttp(conn, sig, timeoutMs = 180_000) {
   for (;;) {
     const st = await conn.getSignatureStatus(sig);
     const v = st && st.value;
-    if (v && v.confirmationStatus) {
+    if (v && (v.confirmationStatus === "confirmed" || v.confirmationStatus === "finalized")) {
       if (v.err) throw new Error(`tx ${sig} failed on-chain: ${JSON.stringify(v.err)}`);
       return v.confirmationStatus;
     }
@@ -141,9 +141,10 @@ async function main() {
 
   // 1. CREATE — binary market, 50 mUSDC seed liquidity, 50% YES.
   // If the ws confirm times out, recover the PDA from our own markets on-chain.
+  const marketName = `Called It loop ${new Date().toISOString().slice(0, 16)}`;
   let created = await sendTx(conn, () =>
     client.send.createMarket({
-      name: `Called It loop ${new Date().toISOString().slice(0, 16)}`,
+      name: marketName,
       durationSecs: DURATION_SECS,
       initialPriceBps: 5000,
       depositUsdc: 50,
@@ -152,13 +153,18 @@ async function main() {
   let marketId;
   let marketPda;
   if (typeof created === "string") {
-    // sendTx recovered only the signature: find our newest market on-chain.
+    // sendTx recovered only the signature: find our market on-chain.
+    // marketId is NOT creation-ordered (opaque u64), so never pick "largest"
+    // — match on the on-chain name bytes instead (pentest H3; the 7 Dec
+    // agent-loop failure proved largest-id recovery lands on resolved markets).
     const all = await client.fetchAllMarkets(443);
     const mine = all.filter((m) => m.account.authority.equals(kp.publicKey));
     if (!mine.length) throw new Error(`createMarket tx ${created} confirmed but no market found`);
-    mine.sort((a, b) => b.account.marketId.cmp(a.account.marketId));
-    marketId = mine[0].account.marketId.toNumber();
-    marketPda = mine[0].publicKey.toBase58();
+    const decodeName = (raw) => Buffer.from(Array.isArray(raw) ? raw : Array.from(raw || [])).toString("utf8").replace(/\0+$/g, "");
+    const match = mine.find((m) => decodeName(m.account.name) === marketName);
+    if (!match) throw new Error(`createMarket tx ${created} confirmed but no market named "${marketName}" found (have ${mine.length} own markets)`);
+    marketId = match.account.marketId.toNumber();
+    marketPda = match.publicKey.toBase58();
     console.log(`  (recovered market ${marketId} from on-chain state after ws timeout)`);
   } else {
     ({ marketId, marketPda } = created);

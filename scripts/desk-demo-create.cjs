@@ -19,7 +19,7 @@ async function confirmHttp(conn, sig, timeoutMs = 180_000) {
   for (;;) {
     const st = await conn.getSignatureStatus(sig);
     const v = st && st.value;
-    if (v && v.confirmationStatus) {
+    if (v && (v.confirmationStatus === "confirmed" || v.confirmationStatus === "finalized")) {
       if (v.err) throw new Error(`tx ${sig} failed on-chain: ${JSON.stringify(v.err)}`);
       return v.confirmationStatus;
     }

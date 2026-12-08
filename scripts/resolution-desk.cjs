@@ -31,7 +31,7 @@ const RPC = process.env.RPC_URL || "https://api.devnet.solana.com";
 const PROGRAM_ID = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 const USDC_MINT = new PublicKey("3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ");
 const WALLET_FILE = process.env.WALLET || "../keys/devnet-wallet.json";
-const DATA_DIR = path.join(__dirname, "..", "repo", "data");
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "..", "data");
 const PROPOSALS = path.join(DATA_DIR, "proposals.jsonl");
 const RESOLUTIONS = path.join(DATA_DIR, "resolutions.jsonl");
 const CHALLENGE_WINDOW_SECS = Number(process.env.CHALLENGE_WINDOW_SECS || 600);
@@ -45,7 +45,7 @@ async function confirmHttp(conn, sig, timeoutMs = 180_000) {
   for (;;) {
     const st = await conn.getSignatureStatus(sig);
     const v = st && st.value;
-    if (v && v.confirmationStatus) {
+    if (v && (v.confirmationStatus === "confirmed" || v.confirmationStatus === "finalized")) {
       if (v.err) throw new Error(`tx ${sig} failed on-chain: ${JSON.stringify(v.err)}`);
       return v.confirmationStatus;
     }
@@ -79,7 +79,12 @@ async function fetchOwnMarkets(client, kp) {
 }
 function openProposal(pdaStr) {
   const props = readJsonl(PROPOSALS).filter((p) => p.marketPda === pdaStr);
-  // Latest non-finalized proposal wins; a FINALIZED one closes the market.
+  if (!props.length) return null;
+  // L3: the LATEST row for the market is the desk state — a FINALIZED row
+  // closes the market, even though the earlier PROPOSED row is still in
+  // the file. (Before this fix, list showed desk=PROPOSED for finalized
+  // markets and re-propose was refused.)
+  if (props[props.length - 1].status === "FINALIZED") return null;
   const open = props.filter((p) => p.status !== "FINALIZED");
   return open.length ? open[open.length - 1] : null;
 }
@@ -122,9 +127,15 @@ async function cmdChallenge(args) {
   if (!prop || prop.status !== "PROPOSED") { console.error("no open PROPOSED proposal to challenge for this market"); process.exit(1); }
   const now = Math.floor(Date.now() / 1000);
   if (now > prop.proposedAt + prop.challengeWindowSecs) { console.error("challenge window already elapsed — finalize instead"); process.exit(1); }
+  // L5: a bond must be a real positive number, and the challenger must differ
+  // from the proposer — otherwise a zero/NaN/negative "bond" (or a self-
+  // challenge) could stall finalization for free.
+  const bond = Number(bondUsdc);
+  if (!Number.isFinite(bond) || bond <= 0) { console.error("bondUsdc must be a positive number (mUSDC)"); process.exit(2); }
+  if (kp.publicKey.toBase58() === prop.proposer) { console.error("challenger must differ from proposer"); process.exit(2); }
   const rec = {
     kind: "challenge", ts: nowIso(), marketPda: pdaStr, marketId: prop.marketId,
-    challenger: kp.publicKey.toBase58(), bondUsdc: Number(bondUsdc),
+    challenger: kp.publicKey.toBase58(), bondUsdc: bond,
     counterEvidenceUrls: evidenceCsv ? evidenceCsv.split(",").map((s) => s.trim()).filter(Boolean) : [],
     againstProposalAt: prop.proposedAt, status: "CHALLENGED",
     note: "bond is a recorded commitment (no on-chain escrow instruction exists in pm-AMM); challenge blocks finalize until a fresh proposal passes unchallenged",
@@ -152,11 +163,14 @@ async function cmdFinalize(args) {
   const sig = await sendTx(conn, () => client.send.resolveMarket(market, prop.outcomeYes ? "yes" : "no"));
   const sigStr = typeof sig === "string" ? sig : sig.signature || String(sig);
   console.log(`FINALIZED ${prop.outcomeYes ? "YES" : "NO"} on-chain: ${sigStr}`);
+  // L4: record whether this proposal was ever challenged (the Desk demo
+  // market 191071031061202 went through a real CHALLENGED arc).
+  const wasChallenged = readJsonl(PROPOSALS).some((p) => p.marketPda === pdaStr && p.status === "CHALLENGED");
   appendJsonl(RESOLUTIONS, {
     ts: nowIso(), marketId: prop.marketId, marketPda: pdaStr, outcomeYes: prop.outcomeYes,
     evidence: prop.evidenceUrls.join(", "), resolver: "called-it-resolution-desk",
     proposalAt: prop.proposedAt, challengeWindowSecs: prop.challengeWindowSecs,
-    challenged: false, txs: { resolve: sigStr },
+    challenged: wasChallenged, txs: { resolve: sigStr },
   });
   appendJsonl(PROPOSALS, { ...prop, kind: "proposal-status", ts: nowIso(), status: "FINALIZED" });
   // Best-effort: claim our own winnings + LP residuals (harmless if none).

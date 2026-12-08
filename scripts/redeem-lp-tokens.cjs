@@ -15,7 +15,7 @@ const RPC = process.env.RPC_URL || "https://api.devnet.solana.com";
 const PROGRAM_ID = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 const USDC_MINT = new PublicKey("3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ");
 const WALLET_FILE = process.env.WALLET || "../keys/devnet-wallet.json";
-const DATA_DIR = path.join(__dirname, "..", "repo", "data");
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "..", "data");
 // Markets: argv PDAs, or auto-discover all own markets on-chain.
 const ARG_MARKETS = process.argv.slice(2).filter((a) => a.length >= 32);
 
@@ -25,7 +25,7 @@ async function confirmHttp(conn, sig, timeoutMs = 180_000) {
   for (;;) {
     const st = await conn.getSignatureStatus(sig);
     const v = st && st.value;
-    if (v && v.confirmationStatus) {
+    if (v && (v.confirmationStatus === "confirmed" || v.confirmationStatus === "finalized")) {
       if (v.err) throw new Error(`tx ${sig} failed on-chain: ${JSON.stringify(v.err)}`);
       return v.confirmationStatus;
     }
@@ -77,8 +77,10 @@ async function main() {
       const pair = Math.min(yes, no);
       console.log(`${pdaStr.slice(0, 8)}… YES ${yes} NO ${no} -> redeem ${pair}`);
       if (pair > 0.000001) {
-        const r = await sendTx(conn, () => client.send.redeemPair(market, Math.floor(pair * 1e6)));
-        rec.txs.redeemPair = typeof r === "string" ? r : r.signature || String(r);
+        try {
+          const r = await sendTx(conn, () => client.send.redeemPair(market, Math.floor(pair * 1e6)));
+          rec.txs.redeemPair = typeof r === "string" ? r : r.signature || String(r);
+        } catch (e) { rec.txs.redeemPair = null; rec.notes = `redeemPair: ${e.message.slice(0, 80)}`; }
         await sleep(1000);
       }
       try {

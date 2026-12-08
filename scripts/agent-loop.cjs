@@ -29,7 +29,7 @@ const APP = "https://pm-amm-devnet.vercel.app";
 const PROGRAM_ID = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 const USDC_MINT = new PublicKey("3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ"); // devnet mUSDC, 6 dp
 const WALLET_FILE = process.env.WALLET || "../keys/devnet-wallet.json";
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "..", "repo", "data");
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "..", "data");
 const DURATION_SECS = Number(process.env.DURATION_SECS || 360); // >300 s enforced by program
 const SEED_USDC = Number(process.env.SEED_USDC || 50);
 const TRADE_USDC = Number(process.env.TRADE_USDC || 5);
@@ -48,7 +48,7 @@ async function confirmHttp(conn, sig, timeoutMs = 180_000) {
   for (;;) {
     const st = await conn.getSignatureStatus(sig);
     const v = st && st.value;
-    if (v && v.confirmationStatus) {
+    if (v && (v.confirmationStatus === "confirmed" || v.confirmationStatus === "finalized")) {
       if (v.err) throw new Error(`tx ${sig} failed on-chain: ${JSON.stringify(v.err)}`);
       return v.confirmationStatus;
     }
@@ -98,6 +98,23 @@ async function usdcBalance(conn, owner) {
   }
 }
 
+// Strict variant for SCORING reads (step 6): a failed balance read must NEVER
+// silently become 0 — that would fabricate a ±whole-wallet PnL (pentest H1).
+// Retries transient egress flaps, then throws so no score is recorded.
+async function usdcBalanceStrict(conn, owner) {
+  const ata = getAssociatedTokenAddressSync(USDC_MINT, owner);
+  let lastErr;
+  for (let i = 0; i < 3; i++) {
+    try {
+      return Number((await conn.getTokenAccountBalance(ata)).value.uiAmount);
+    } catch (e) {
+      lastErr = e;
+      await sleep(5000);
+    }
+  }
+  throw new Error(`usdcBalance read failed 3x: ${lastErr && lastErr.message}`);
+}
+
 function marketState(m) {
   const now = Math.floor(Date.now() / 1000);
   const endTs = m.endTs.toNumber();
@@ -124,6 +141,14 @@ function decideTrade(pYes, marketPrice, tradeUsdc, edgeMin) {
 
 function realizedPnl(claimProceedsUsdc, tradeCostUsdc) {
   return claimProceedsUsdc - tradeCostUsdc;
+}
+
+// Claim proceeds can never exceed the tokens held: each winning token pays
+// exactly 1 USDC, so the payout for a trade of N tokens is in [0, N].
+// Clamp so a bad balance read can never fabricate a whole-wallet PnL (H1).
+function boundClaimProceeds(proceeds, tokens) {
+  if (!Number.isFinite(proceeds) || !Number.isFinite(tokens)) return 0;
+  return Math.min(Math.max(proceeds, 0), tokens);
 }
 
 // ---------- public feed + scoring (append-only JSONL, committed to repo/data) ----------
@@ -341,12 +366,16 @@ async function main() {
   await sendTx(conn, () => client.send.resolveMarket(market, outcomeYes ? "yes" : "no"));
 
   // 6. CLAIM + SCORE.
-  const usdcBeforeClaim = await usdcBalance(conn, kp.publicKey);
+  // Scoring reads are STRICT: if either balance read fails after retries,
+  // throw and record NO score — a failed read must never become a fake PnL.
+  // The claim already landed on-chain; a rerun of the scoring step recovers.
+  const usdcBeforeClaim = await usdcBalanceStrict(conn, kp.publicKey);
   let claimProceeds = 0;
   if (position) {
     await sendTx(conn, () => client.send.claimWinnings(market));
     await sleep(1000);
-    claimProceeds = (await usdcBalance(conn, kp.publicKey)) - usdcBeforeClaim;
+    const usdcAfterClaim = await usdcBalanceStrict(conn, kp.publicKey);
+    claimProceeds = boundClaimProceeds(usdcAfterClaim - usdcBeforeClaim, position.tokens);
   }
   const brier = brierScore(f.pYes, outcomeYes);
   const pnl = position ? realizedPnl(claimProceeds, position.costUsdc) : 0;
@@ -381,6 +410,13 @@ function selftest() {
   assert.strictEqual(decideTrade(0.5, 0.5, 5, 0.05), null);
   approx(realizedPnl(9.49, 5), 4.49);
   assert.strictEqual(realizedPnl(0, 5), -5);
+  // H1: claim proceeds are bounded to [0, tokens] — a bad read can never
+  // fabricate a whole-wallet payout (max legit payout for 9.49 tokens is 9.49).
+  assert.strictEqual(boundClaimProceeds(9.49, 9.49), 9.49);
+  assert.strictEqual(boundClaimProceeds(0, 9.49), 0);
+  assert.strictEqual(boundClaimProceeds(1995, 9.49), 9.49);
+  assert.strictEqual(boundClaimProceeds(-2000, 9.49), 0);
+  assert.strictEqual(boundClaimProceeds(NaN, 9.49), 0);
   // feed/score writers round-trip to a temp dir
   const os = require("os");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "called-it-test-"));
@@ -391,7 +427,7 @@ function selftest() {
   fs.appendFileSync(path.join(tmp, "feed.jsonl"), JSON.stringify(entry) + "\n");
   const back = fs.readFileSync(path.join(tmp, "feed.jsonl"), "utf8").trim();
   assert.strictEqual(JSON.parse(back).pYes, 0.62);
-  console.log("SELFTEST OK: brier (4) · decideTrade (4) · realizedPnl (2) · feed write/read (1)");
+  console.log("SELFTEST OK: brier (4) · decideTrade (4) · realizedPnl (2) · boundClaimProceeds (5) · feed write/read (1)");
 }
 
 if (process.argv.includes("--selftest")) {
